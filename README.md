@@ -18,6 +18,7 @@ Real-time AI voice assistant with OpenAI, Deepgram, Groq, and ElevenLabs.
 - Speech-to-text via Deepgram
 - Text-to-speech via ElevenLabs
 - PostgreSQL backend for chat history
+- PDF export of conversations
 - React + Vite frontend
 
 ## Stack
