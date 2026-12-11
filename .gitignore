@@ -1,9 +1,7 @@
-node_modules/
+node_modules
 .env
-dist/
-.vite/
-*.local
-*.pid
-pgdata/
-server/.env
+dist
+.env.local
+*.log
 .DS_Store
+.env
