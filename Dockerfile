@@ -1,6 +1,6 @@
 FROM node:20-slim
 
-# Install dependencies for Puppeteer
+# Install Chromium and deps for Puppeteer PDF export
 RUN apt-get update && apt-get install -y \
     chromium \
     fonts-liberation \
@@ -26,24 +26,25 @@ RUN apt-get update && apt-get install -y \
 
 ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+ENV NODE_ENV=production
 
 WORKDIR /app
 
-# Copy root package.json first for better caching
+# Install root dependencies
 COPY package*.json ./
 RUN npm install
 
-# Copy server package.json and install
+# Install server dependencies
 COPY server/package*.json ./server/
-RUN cd server && npm install
+RUN cd server && npm install --production
 
-# Copy all source code
+# Copy source code
 COPY . .
 
-# Build frontend if you have one
+# Build frontend if exists - uncomment if you have client folder
 # RUN npm run build
 
-# CRITICAL: Run from server directory
+# CRITICAL: Set working dir to server folder
 WORKDIR /app/server
 
 EXPOSE 7860
