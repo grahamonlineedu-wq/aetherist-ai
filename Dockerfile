@@ -1,6 +1,5 @@
 FROM node:20-slim
 
-# Install Chromium and deps for Puppeteer PDF export
 RUN apt-get update && apt-get install -y \
     chromium \
     fonts-liberation \
@@ -30,21 +29,16 @@ ENV NODE_ENV=production
 
 WORKDIR /app
 
-# Install root dependencies
 COPY package*.json ./
 RUN npm install
 
-# Install server dependencies
 COPY server/package*.json ./server/
 RUN cd server && npm install --production
 
-# Copy source code
 COPY . .
 
-# Build frontend if exists - uncomment if you have client folder
-# RUN npm run build
+RUN npm run build
 
-# CRITICAL: Set working dir to server folder
 WORKDIR /app/server
 
 EXPOSE 7860
