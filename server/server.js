@@ -1,187 +1,236 @@
-const express = require('express')
-const cors = require('cors')
-require('dotenv').config()
+import express from 'express'
+import cors from 'cors'
+import dotenv from 'dotenv'
+import { OpenAI } from 'openai'
+import puppeteer from 'puppeteer'
+
+dotenv.config()
 
 const app = express()
+const PORT = process.env.PORT || 7860
 
-// === CORS CONFIG FOR VERCEL ===
-// Add your Vercel URL after first deploy
+// === CORS: Allow Vercel + localhost ===
 const allowedOrigins = [
-  'http://localhost:5173', // Local Vite dev
-  'http://localhost:3000', // Local Next.js dev
-  'https://aetherist-ai.vercel.app', // Replace with your actual Vercel URL
-  'https://aetherist-ai-git-main-grahamonlineedu-wq.vercel.app', // Vercel preview URLs
-  'https://aetherist-ai-grahamonlineedu-wq.vercel.app',
-  process.env.FRONTEND_URL // Set this in HF Secrets if you want
-].filter(Boolean)
+  'http://localhost:5173',
+  'http://localhost:3000',
+  process.env.FRONTEND_URL, // https://your-app.vercel.app
+  /\.vercel\.app$/  // All Vercel preview deployments
+]
 
 app.use(cors({
-  origin: function (origin, callback) {
-    // Allow requests with no origin like mobile apps, curl, Postman
+  origin: (origin, callback) => {
+    // Allow requests with no origin like mobile apps or curl
     if (!origin) return callback(null, true)
 
-    // Allow all Vercel preview deployments: *.vercel.app
-    if (origin.endsWith('.vercel.app')) {
-      return callback(null, true)
-    }
-
-    if (allowedOrigins.indexOf(origin) !== -1) {
-      return callback(null, true)
+    if (allowedOrigins.some(allowed => {
+      if (typeof allowed === 'string') return allowed === origin
+      return allowed.test(origin)
+    })) {
+      callback(null, true)
     } else {
-      console.log('CORS blocked origin:', origin)
-      return callback(new Error('Not allowed by CORS'))
+      callback(new Error('Not allowed by CORS'))
     }
   },
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  credentials: true
 }))
 
 app.use(express.json({ limit: '10mb' }))
-app.use(express.urlencoded({ extended: true, limit: '10mb' }))
 
-// === HEALTH CHECK ===
+// === Database Setup - Neon Postgres ===
+let pool = null
+if (process.env.DATABASE_URL) {
+  const { Pool } = await import('pg')
+  pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false
+  })
+
+  // Test connection
+  pool.query('SELECT NOW()', (err) => {
+    if (err) console.error('Neon DB connection error:', err.message)
+    else console.log('✅ Neon Postgres connected')
+  })
+}
+
+// === OpenAI Client ===
+const openai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY
+})
+
+// === Groq Client - Fallback ===
+const groq = new OpenAI({
+  apiKey: process.env.GROQ_API_KEY,
+  baseURL: 'https://api.groq.com/openai/v1'
+})
+
+// === Health Check ===
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
-    message: 'Aetherist AI API running',
     timestamp: new Date().toISOString(),
-    env: process.env.NODE_ENV || 'development'
+    env: process.env.NODE_ENV,
+    db: pool ? 'connected' : 'not configured'
   })
 })
 
-app.get('/', (req, res) => {
-  res.json({
-    message: 'Aetherist AI Backend API',
-    frontend: 'Deploy separately on Vercel',
-    health: '/api/health',
-    docs: 'See /api routes'
-  })
-})
-
-// === YOUR API ROUTES ===
-
-// OpenAI Chat
+// === Chat Endpoint ===
 app.post('/api/chat', async (req, res) => {
   try {
     const { messages } = req.body
-    // const { OpenAI } = require('openai')
-    // const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
-    // const completion = await openai.chat.completions.create({
-    //   model: 'gpt-4o',
-    //   messages: messages
-    // })
-    // res.json(completion)
+
+    if (!messages || !Array.isArray(messages)) {
+      return res.status(400).json({ error: 'Messages array required' })
+    }
+
+    // Try OpenAI first, fallback to Groq
+    let completion
+    try {
+      completion = await openai.chat.completions.create({
+        model: 'gpt-4o-mini',
+        messages: messages,
+        temperature: 0.7,
+        max_tokens: 1000
+      })
+    } catch (openaiError) {
+      console.log('OpenAI failed, trying Groq:', openaiError.message)
+      completion = await groq.chat.completions.create({
+        model: 'llama-3.1-70b-versatile',
+        messages: messages,
+        temperature: 0.7,
+        max_tokens: 1000
+      })
+    }
+
+    const aiMessage = completion.choices[0]?.message?.content || 'No response generated'
+
+    // Optional: Save to Neon DB
+    if (pool) {
+      await pool.query(
+        'INSERT INTO conversations (user_message, ai_response, created_at) VALUES ($1, $2, NOW())',
+        [messages[messages.length - 1]?.content, aiMessage]
+      ).catch(err => console.error('DB save error:', err.message))
+    }
 
     res.json({
-      message: 'Chat endpoint ready - add OpenAI logic',
-      received: messages?.length || 0
+      message: aiMessage,
+      model: completion.model
     })
+
   } catch (error) {
     console.error('Chat error:', error)
-    res.status(500).json({ error: error.message })
+    res.status(500).json({
+      error: 'Failed to generate response',
+      details: error.message
+    })
   }
 })
 
-// Deepgram STT
-app.post('/api/stt', async (req, res) => {
+// === PDF Export with Puppeteer ===
+app.post('/api/export', async (req, res) => {
+  let browser = null
   try {
-    // const { createClient } = require('@deepgram/sdk')
-    // const deepgram = createClient(process.env.DEEPGRAM_API_KEY)
-    // const { audio } = req.body // base64 or buffer
-    // const { result } = await deepgram.listen.prerecorded.transcribeFile(
-    //   audio,
-    //   { model: 'nova-2', smart_format: true }
-    // )
-    // res.json(result)
+    const { html } = req.body
 
-    res.json({ message: 'STT endpoint ready - add Deepgram logic' })
+    if (!html) {
+      return res.status(400).json({ error: 'HTML content required' })
+    }
+
+    browser = await puppeteer.launch({
+      headless: 'new',
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu'
+      ]
+    })
+
+    const page = await browser.newPage()
+    await page.setContent(html, { waitUntil: 'networkidle0' })
+
+    const pdfBuffer = await page.pdf({
+      format: 'A4',
+      printBackground: true,
+      margin: { top: '20px', right: '20px', bottom: '20px', left: '20px' }
+    })
+
+    await browser.close()
+
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Disposition', `attachment; filename=aetherist-chat-${Date.now()}.pdf`)
+    res.send(pdfBuffer)
+
   } catch (error) {
-    console.error('STT error:', error)
-    res.status(500).json({ error: error.message })
+    console.error('PDF export error:', error)
+    if (browser) await browser.close()
+    res.status(500).json({
+      error: 'Failed to generate PDF',
+      details: error.message
+    })
   }
 })
 
-// ElevenLabs TTS
+// === Text to Speech - ElevenLabs ===
 app.post('/api/tts', async (req, res) => {
   try {
-    // const { ElevenLabsClient } = require('elevenlabs')
-    // const elevenlabs = new ElevenLabsClient({ apiKey: process.env.ELEVENLABS_API_KEY })
-    // const { text, voice_id } = req.body
-    // const audio = await elevenlabs.textToSpeech.convert(voice_id, { text })
-    // res.set('Content-Type', 'audio/mpeg')
-    // audio.pipe(res)
+    const { text, voice_id } = req.body
 
-    res.json({ message: 'TTS endpoint ready - add ElevenLabs logic' })
+    if (!text) {
+      return res.status(400).json({ error: 'Text required' })
+    }
+
+    const response = await fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${voice_id || 'EXAVITQu4vr4xnSDxMaL'}`,
+      {
+        method: 'POST',
+        headers: {
+          'Accept': 'audio/mpeg',
+          'Content-Type': 'application/json',
+          'xi-api-key': process.env.ELEVENLABS_API_KEY
+        },
+        body: JSON.stringify({
+          text,
+          model_id: 'eleven_monolingual_v1',
+          voice_settings: { stability: 0.5, similarity_boost: 0.5 }
+        })
+      }
+    )
+
+    if (!response.ok) {
+      throw new Error(`ElevenLabs API error: ${response.statusText}`)
+    }
+
+    const audioBuffer = await response.arrayBuffer()
+    res.setHeader('Content-Type', 'audio/mpeg')
+    res.send(Buffer.from(audioBuffer))
+
   } catch (error) {
     console.error('TTS error:', error)
-    res.status(500).json({ error: error.message })
+    res.status(500).json({
+      error: 'Failed to generate audio',
+      details: error.message
+    })
   }
 })
 
-// Groq LLM
-app.post('/api/groq', async (req, res) => {
+// === Speech to Text - Deepgram ===
+app.post('/api/stt', async (req, res) => {
   try {
-    // const Groq = require('groq-sdk')
-    // const groq = new Groq({ apiKey: process.env.GROQ_API_KEY })
-    // const { messages } = req.body
-    // const completion = await groq.chat.completions.create({
-    //   messages,
-    //   model: 'llama-3.1-70b-versatile'
-    // })
-    // res.json(completion)
-
-    res.json({ message: 'Groq endpoint ready - add Groq logic' })
+    // Expects audio file in multipart/form-data
+    res.status(501).json({ error: 'STT endpoint: upload audio file implementation needed' })
   } catch (error) {
-    console.error('Groq error:', error)
-    res.status(500).json({ error: error.message })
+    console.error('STT error:', error)
+    res.status(500).json({
+      error: 'Failed to transcribe audio',
+      details: error.message
+    })
   }
 })
 
-// PDF Export with Puppeteer
-app.post('/api/export', async (req, res) => {
-  try {
-    // const puppeteer = require('puppeteer')
-    // const { html } = req.body
-    // const browser = await puppeteer.launch({
-    //   executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium',
-    //   args: ['--no-sandbox', '--disable-setuid-sandbox']
-    // })
-    // const page = await browser.newPage()
-    // await page.setContent(html)
-    // const pdf = await page.pdf({ format: 'A4' })
-    // await browser.close()
-    // res.set('Content-Type', 'application/pdf')
-    // res.send(pdf)
-
-    res.json({ message: 'PDF export ready - add Puppeteer logic' })
-  } catch (error) {
-    console.error('Export error:', error)
-    res.status(500).json({ error: error.message })
-  }
-})
-
-// 404 handler for unknown API routes
-app.use('/api/*', (req, res) => {
-  res.status(404).json({ error: 'API route not found' })
-})
-
-// Global error handler
-app.use((err, req, res, next) => {
-  console.error('Server error:', err)
-  res.status(500).json({
-    error: 'Internal server error',
-    message: process.env.NODE_ENV === 'development' ? err.message : undefined
-  })
-})
-
-// CRITICAL FOR HF SPACES: Bind to 0.0.0.0 not localhost
-const PORT = process.env.PORT || 7860
-const HOST = '0.0.0.0'
-
-app.listen(PORT, HOST, () => {
-  console.log(`Aetherist AI API running on http://${HOST}:${PORT}`)
-  console.log(`Environment: ${process.env.NODE_ENV || 'development'}`)
-  console.log(`CORS enabled for Vercel domains`)
-  console.log(`Health check: http://${HOST}:${PORT}/api/health`)
+// === Start Server ===
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`🚀 Server running on http://0.0.0.0:${PORT}`)
+  console.log(`📡 CORS enabled for Vercel domains`)
+  console.log(`🗄️  Database: ${pool ? 'Neon connected' : 'Not configured'}`)
+  console.log(`🤖 AI: OpenAI + Groq fallback ready`)
 })

@@ -1,27 +1,16 @@
 {
   "name": "aetherist-ai-server",
   "version": "1.0.0",
-  "description": "Aetherist AI Backend - STT, TTS, LLM, PDF Export",
-  "main": "server.js",
+  "type": "module",
   "scripts": {
-    "start": "node server.js",
-    "dev": "nodemon server.js"
+    "start": "node server.js"
   },
   "dependencies": {
-    "express": "^4.18.2",
+    "express": "^4.19.2",
     "cors": "^2.8.5",
-    "dotenv": "^16.3.1",
-    "openai": "^4.20.1",
-    "@deepgram/sdk": "^3.3.0",
-    "elevenlabs": "^0.2.2",
-    "groq-sdk": "^0.3.0",
-    "puppeteer": "^21.6.1",
-    "pg": "^8.11.3"
-  },
-  "devDependencies": {
-    "nodemon": "^3.0.2"
-  },
-  "engines": {
-    "node": ">=18.0.0"
+    "dotenv": "^16.4.5",
+    "openai": "^4.52.7",
+    "puppeteer": "^22.15.0",
+    "pg": "^8.12.0"
   }
 }
